@@ -147,12 +147,20 @@ export async function PATCH(request: Request, context: TemplateIdContext) {
     if (!isDryRun()) {
       const { data: config, error: configError } = await supabaseAdmin()
         .from('whatsapp_config')
-        .select('*')
+        .select('provider, waba_id, access_token')
         .eq('account_id', accountId)
         .single()
       if (configError || !config) {
         return NextResponse.json(
           { error: t('common.whatsappNotConfiguredDot') },
+          { status: 400 },
+        )
+      }
+      // Templates live on Meta; a QR (wa_akg) config has no
+      // access_token to decrypt and cannot edit them.
+      if ((config.provider ?? 'meta') !== 'meta' || !config.access_token) {
+        return NextResponse.json(
+          { error: t('templates.qrNotSupported') },
           { status: 400 },
         )
       }
@@ -257,29 +265,43 @@ export async function DELETE(_request: Request, context: TemplateIdContext) {
       return NextResponse.json({ error: t('templates.notFound') }, { status: 404 })
     }
 
+    // On a QR (wa_akg) account there is no Meta side to delete
+    // from (and no access_token to decrypt): drop the local row
+    // only and say the Meta copy, if any, was left untouched.
+    let metaDeleteSkipped = false
     if (existing.meta_template_id && !isDryRun()) {
       const { data: config, error: configError } = await supabaseAdmin()
         .from('whatsapp_config')
-        .select('*')
+        .select('provider, waba_id, access_token')
         .eq('account_id', accountId)
         .single()
-      if (configError || !config || !config.waba_id) {
-        return NextResponse.json(
-          { error: t('templates.notConfiguredDelete') },
-          { status: 400 },
-        )
-      }
-      const accessToken = decrypt(config.access_token)
-      try {
-        await deleteMessageTemplate({
-          wabaId: config.waba_id,
-          accessToken,
-          name: existing.name,
-          metaTemplateId: existing.meta_template_id,
-        })
-      } catch (e) {
-        const message = e instanceof Error ? e.message : t('templates.metaDeleteFailed')
-        return NextResponse.json({ error: message }, { status: 502 })
+      if ((config?.provider ?? 'meta') !== 'meta' || !config?.access_token) {
+        metaDeleteSkipped = !configError && Boolean(config)
+        if (!metaDeleteSkipped) {
+          return NextResponse.json(
+            { error: t('templates.notConfiguredDelete') },
+            { status: 400 },
+          )
+        }
+      } else {
+        if (configError || !config.waba_id) {
+          return NextResponse.json(
+            { error: t('templates.notConfiguredDelete') },
+            { status: 400 },
+          )
+        }
+        const accessToken = decrypt(config.access_token)
+        try {
+          await deleteMessageTemplate({
+            wabaId: config.waba_id,
+            accessToken,
+            name: existing.name,
+            metaTemplateId: existing.meta_template_id,
+          })
+        } catch (e) {
+          const message = e instanceof Error ? e.message : t('templates.metaDeleteFailed')
+          return NextResponse.json({ error: message }, { status: 502 })
+        }
       }
     }
 
@@ -297,7 +319,11 @@ export async function DELETE(_request: Request, context: TemplateIdContext) {
       )
     }
 
-    return NextResponse.json({ success: true, dry_run: isDryRun() })
+    return NextResponse.json({
+      success: true,
+      dry_run: isDryRun(),
+      ...(metaDeleteSkipped ? { meta_delete_skipped: true } : {}),
+    })
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       return toErrorResponse(error)

@@ -3,7 +3,7 @@
 // (secret-free) serialization used by the management API.
 //
 // The signing secret is stored AES-256-GCM-encrypted at rest (see
-// migration 028) and returned in plaintext exactly once, at creation.
+// migration 030) and returned in plaintext exactly once, at creation.
 // ============================================================
 
 import { randomBytes } from 'node:crypto';

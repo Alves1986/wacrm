@@ -138,7 +138,7 @@ export async function resolveConversationByPhone(
   // One conversation per (account, contact) — same convention as the
   // webhook. Order oldest-first and take one row rather than
   // `.maybeSingle()`, which errors on ≥2 rows: if duplicates predate the
-  // unique index (migration 036), we resolve to the canonical survivor
+  // unique index (migration 038), we resolve to the canonical survivor
   // instead of falling through and creating yet another (issue #363).
   const conversation = await findOrCreateConversationRow(
     db,

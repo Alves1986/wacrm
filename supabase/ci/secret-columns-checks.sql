@@ -8,6 +8,8 @@ BEGIN
       ('whatsapp_config', 'access_token'),
       ('whatsapp_config', 'verify_token'),
       ('whatsapp_config', 'app_secret_binding'),
+      ('whatsapp_config', 'gateway_api_key'),
+      ('whatsapp_config', 'gateway_webhook_secret'),
       ('ai_configs', 'api_key'),
       ('ai_configs', 'embeddings_api_key'),
       ('webhook_endpoints', 'secret')
@@ -21,6 +23,9 @@ BEGIN
   FOR sample IN
     SELECT * FROM (VALUES
       ('whatsapp_config', 'status'),
+      ('whatsapp_config', 'provider'),
+      ('whatsapp_config', 'gateway_url'),
+      ('whatsapp_config', 'gateway_session_id'),
       ('ai_configs', 'is_active'),
       ('webhook_endpoints', 'url')
     ) AS s(tbl, col)

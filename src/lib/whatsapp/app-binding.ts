@@ -7,7 +7,7 @@ import type { WebhookSigner } from './webhook-signature'
 export interface AppBindingConfig {
   id: string
   account_id: string
-  access_token: string
+  access_token: string | null
   app_secret_binding?: string | null
 }
 
@@ -54,6 +54,10 @@ export async function isSignedByAccountApp(
   signer: WebhookSigner,
 ): Promise<boolean> {
   if (!signer.hasOtherApps) return true
+
+  // QR (wa_akg) rows have no Meta token; callers already scope
+  // to Meta configs, but never decrypt a NULL here.
+  if (!config.access_token) return false
 
   let accessToken: string
   try {

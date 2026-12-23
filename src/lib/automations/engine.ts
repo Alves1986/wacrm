@@ -768,7 +768,7 @@ async function parkForReply(step: AutomationStep, args: ExecuteArgs): Promise<vo
     next_step_position: step.position + 1,
     parked_step_id: step.id,
     context: args.context,
-    // For awaiting_reply rows run_at is the reply deadline (migration 045).
+    // For awaiting_reply rows run_at is the reply deadline (migration 047).
     run_at: new Date(Date.now() + REPLY_WAIT_MS).toISOString(),
     status: 'awaiting_reply',
   })

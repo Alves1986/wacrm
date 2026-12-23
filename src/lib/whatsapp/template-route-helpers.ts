@@ -82,7 +82,7 @@ export async function loadWabaCredentials(
 ): Promise<{ ok: true; wabaId: string; accessToken: string } | Failure> {
   const { data: config, error: configError } = await supabaseAdmin()
     .from('whatsapp_config')
-    .select('*')
+    .select('provider, waba_id, access_token')
     .eq('account_id', accountId)
     .single();
 
@@ -91,6 +91,18 @@ export async function loadWabaCredentials(
       ok: false,
       response: NextResponse.json(
         { error: t('common.whatsappNotConfiguredConnect') },
+        { status: 400 }
+      ),
+    };
+  }
+
+  // Templates are a Meta-only feature; a QR (wa_akg) config has
+  // no WABA and no access_token to decrypt.
+  if ((config.provider ?? 'meta') !== 'meta' || !config.access_token) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: t('templates.qrNotSupported') },
         { status: 400 }
       ),
     };

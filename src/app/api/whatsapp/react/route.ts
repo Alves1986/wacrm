@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import { getWhatsAppProvider } from '@/lib/whatsapp/provider';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import {
   checkRateLimit,
@@ -99,10 +98,12 @@ export async function POST(request: Request) {
       );
     }
 
-    // WhatsApp config + access token. Account-scoped post-multi-user.
+    // WhatsApp config, account-scoped. Full row server-side: the
+    // provider resolver needs the gateway fields on QR accounts
+    // (secrets are server-only, migration 074).
     const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
-      .select('phone_number_id, access_token')
+      .select('*')
       .eq('account_id', accountId)
       .single();
 
@@ -113,12 +114,23 @@ export async function POST(request: Request) {
       );
     }
 
-    const accessToken = decrypt(config.access_token);
+    let provider;
+    try {
+      provider = getWhatsAppProvider(config);
+    } catch (err) {
+      return NextResponse.json(
+        {
+          error:
+            err instanceof Error
+              ? err.message
+              : t('common.whatsappNotConfiguredDot'),
+        },
+        { status: 400 },
+      );
+    }
 
     try {
-      await sendReactionMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      await provider.sendReaction({
         to: sendTarget.target,
         targetMessageId: targetMessage.message_id,
         emoji,
@@ -126,9 +138,14 @@ export async function POST(request: Request) {
     } catch (err) {
       const message =
         err instanceof Error ? err.message : t('react.unknownMetaError');
-      console.error('[whatsapp/react] Meta send failed:', message);
+      console.error('[whatsapp/react] send failed:', message);
       return NextResponse.json(
-        { error: t('react.metaError', { message }) },
+        {
+          error:
+            provider.name === 'meta'
+              ? t('react.metaError', { message })
+              : message,
+        },
         { status: 502 },
       );
     }

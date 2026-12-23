@@ -268,7 +268,7 @@ describe('planBroadcastResume', () => {
         params: ['B456', 'Monday'],
       },
     ]);
-    expect(plan.accessToken).toBe('decrypted:tok');
+    expect(plan.provider.name).toBe('meta');
     expect(remaining).toBe(0);
     expect(unsendable).toBe(0);
   });
@@ -313,7 +313,7 @@ describe('planBroadcastResume', () => {
         broadcast: BROADCAST,
         config: CONFIG,
         recipients: [
-          // Rows created before migration 038 carry NULL.
+          // Rows created before migration 040 carry NULL.
           recipient('r1', '+15551234567', null),
           recipient('r2', '+15559876543', 'not-an-array'),
         ],

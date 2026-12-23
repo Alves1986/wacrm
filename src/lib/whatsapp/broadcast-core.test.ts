@@ -51,7 +51,13 @@ describe('createBroadcast validation', () => {
 // Build a Supabase-shaped mock that gets createBroadcast past its config +
 // template lookups and into persistence. `rpcResult` is what the atomic
 // create_broadcast_with_recipients RPC returns.
-function makeDb(rpcResult: { data: unknown; error: unknown }) {
+function makeDb(
+  rpcResult: { data: unknown; error: unknown },
+  config: Record<string, unknown> = {
+    phone_number_id: 'pn-1',
+    access_token: 'enc',
+  }
+) {
   const calls = {
     rpc: [] as { name: string; args: unknown }[],
     // Incremented if the OLD non-atomic path (a direct broadcasts /
@@ -66,7 +72,7 @@ function makeDb(rpcResult: { data: unknown; error: unknown }) {
             eq: () => ({
               single: () =>
                 Promise.resolve({
-                  data: { phone_number_id: 'pn-1', access_token: 'enc' },
+                  data: config,
                   error: null,
                 }),
             }),
@@ -155,6 +161,33 @@ describe('createBroadcast recipient validation (#586)', () => {
       })
     ).rejects.toMatchObject({ code: 'bad_request', status: 400 });
     expect(calls.rpc).toHaveLength(0);
+  });
+});
+
+describe('createBroadcast on a QR (wa_akg) account', () => {
+  it('rejects with a clear 400 before persisting or sending anything', async () => {
+    const { db, calls } = makeDb(
+      { data: [{ broadcast_id: 'b-1', recipient_id: 'r-1', contact_id: 'c1' }], error: null },
+      {
+        provider: 'wa_akg',
+        phone_number_id: null,
+        access_token: null,
+        gateway_url: 'https://gateway.example.com',
+        gateway_session_id: 'Testewacrm',
+        gateway_api_key: 'enc-key',
+      }
+    );
+    await expect(
+      createBroadcast(db, 'acc', 'user', {
+        templateName: 'promo',
+        recipients: [{ to: '+14155550123' }],
+      })
+    ).rejects.toMatchObject({
+      code: 'broadcast_unsupported_on_qr_provider',
+      status: 400,
+    });
+    expect(calls.rpc).toHaveLength(0);
+    expect(calls.usedDirectInsert).toBe(0);
   });
 });
 

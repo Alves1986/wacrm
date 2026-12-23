@@ -6,7 +6,10 @@
 // Given a conversation and message params, this:
 //   1. validates the params for the message type,
 //   2. loads the conversation + contact + WhatsApp config,
-//   3. sends to Meta (with phone-variant retry + contact auto-fix),
+//   3. sends through the account's provider — Meta (with phone-
+//      variant retry + contact auto-fix) or the WA-AKG QR gateway
+//      (fork; template/interactive kinds throw a typed unsupported
+//      error there instead of faking a send),
 //   4. persists the message + updates the conversation,
 //   5. pauses any active Flow run for the contact (agent stepped in).
 //
@@ -21,14 +24,12 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
+import type { MediaKind } from '@/lib/whatsapp/meta-api';
 import {
-  sendTextMessage,
-  sendTemplateMessage,
-  sendMediaMessage,
-  sendInteractiveButtons,
-  sendInteractiveList,
-  type MediaKind,
-} from '@/lib/whatsapp/meta-api';
+  getWhatsAppProvider,
+  type WhatsAppProvider,
+} from '@/lib/whatsapp/provider';
+import { UnsupportedOnQrProviderError } from '@/lib/whatsapp/providers/wa-akg-provider';
 import {
   validateInteractivePayload,
   interactivePayloadPreviewText,
@@ -273,10 +274,24 @@ export async function sendMessageToConversation(
     );
   }
 
-  const accessToken = decrypt(config.access_token);
+  // Resolve the provider BEFORE touching Meta credentials: a QR
+  // (wa_akg) config has NULL phone_number_id/access_token. A
+  // half-configured account fails here with a clear setup error.
+  let provider: WhatsAppProvider;
+  try {
+    provider = getWhatsAppProvider(config);
+  } catch (err) {
+    throw new SendMessageError(
+      'whatsapp_not_configured',
+      err instanceof Error ? err.message : 'WhatsApp not configured.',
+      400
+    );
+  }
 
-  // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
-  if (isLegacyFormat(config.access_token)) {
+  // Self-heal legacy CBC ciphertexts (Meta only). Fire-and-forget;
+  // idempotent.
+  if (provider.name === 'meta' && isLegacyFormat(config.access_token)) {
+    const accessToken = decrypt(config.access_token);
     void supabaseAdmin()
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })
@@ -345,9 +360,7 @@ export async function sendMessageToConversation(
 
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
-      const result = await sendTemplateMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      const result = await provider.sendTemplate({
         to: phone,
         accountId,
         templateName: templateName!,
@@ -360,9 +373,7 @@ export async function sendMessageToConversation(
       return result.messageId;
     }
     if (isMediaKind) {
-      const result = await sendMediaMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      const result = await provider.sendMedia({
         to: phone,
         accountId,
         kind: messageType as MediaKind,
@@ -376,9 +387,7 @@ export async function sendMessageToConversation(
     if (messageType === 'interactive') {
       const p = interactivePayload!;
       if (p.kind === 'buttons') {
-        const result = await sendInteractiveButtons({
-          phoneNumberId: config.phone_number_id,
-          accessToken,
+        const result = await provider.sendInteractiveButtons({
           to: phone,
           bodyText: p.body,
           headerText: p.header || undefined,
@@ -388,9 +397,7 @@ export async function sendMessageToConversation(
         });
         return result.messageId;
       }
-      const result = await sendInteractiveList({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      const result = await provider.sendInteractiveList({
         to: phone,
         bodyText: p.body,
         buttonLabel: p.button_label,
@@ -401,9 +408,7 @@ export async function sendMessageToConversation(
       });
       return result.messageId;
     }
-    const result = await sendTextMessage({
-      phoneNumberId: config.phone_number_id,
-      accessToken,
+    const result = await provider.sendText({
       to: phone,
       text: contentText!,
       contextMessageId,
@@ -417,9 +422,14 @@ export async function sendMessageToConversation(
   let waMessageId = '';
   let workingPhone = sendTarget;
   try {
-    // Variants only make sense for a phone number — a BSUID is opaque
-    // and has exactly one correct form, so it gets a single attempt.
-    const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
+    // Variants only make sense for a phone number on Meta — a BSUID
+    // is opaque and has exactly one correct form, and the QR gateway
+    // addresses the exact JID (no allowed-list rejection to retry
+    // around; a variant would be a different WhatsApp account).
+    const variants =
+      hasValidPhone && provider.name === 'meta'
+        ? phoneVariants(sanitizedPhone)
+        : [sendTarget];
     let lastError: unknown = null;
 
     for (const variant of variants) {
@@ -442,10 +452,23 @@ export async function sendMessageToConversation(
 
     if (lastError) throw lastError;
   } catch (err) {
+    if (err instanceof UnsupportedOnQrProviderError) {
+      // Template/interactive on a QR account: a caller-visible 400,
+      // not a gateway failure. Nothing was sent or persisted.
+      throw new SendMessageError(
+        'unsupported_on_qr_provider',
+        err.message,
+        400
+      );
+    }
     const message =
-      err instanceof Error ? err.message : 'Unknown Meta API error';
-    console.error('[send-message] Meta send failed for all variants:', message);
-    throw new SendMessageError('meta_error', `Meta API error: ${message}`, 502);
+      err instanceof Error ? err.message : 'Unknown send error';
+    console.error('[send-message] send failed for all variants:', message);
+    throw new SendMessageError(
+      provider.name === 'meta' ? 'meta_error' : 'gateway_error',
+      provider.name === 'meta' ? `Meta API error: ${message}` : message,
+      502
+    );
   }
 
   if (hasValidPhone && workingPhone !== sanitizedPhone) {

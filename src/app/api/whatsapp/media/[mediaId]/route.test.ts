@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   rateLimitOk: true,
   contentLength: 3 as number | null,
   openError: null as Error | null,
+  configProvider: 'meta' as string,
+  configAccessToken: 'enc-token' as string | null,
 }))
 
 vi.mock('next/server', () => ({
@@ -47,8 +49,14 @@ vi.mock('@/lib/flows/admin-client', () => ({
     from: () => ({
       select: () => ({
         eq: () => ({
-          single: async () => ({ data: { access_token: 'enc-token' }, error: null }),
-          maybeSingle: async () => ({ data: { access_token: 'enc-token' }, error: null }),
+          single: async () => ({
+            data: { provider: h.configProvider, access_token: h.configAccessToken },
+            error: null,
+          }),
+          maybeSingle: async () => ({
+            data: { provider: h.configProvider, access_token: h.configAccessToken },
+            error: null,
+          }),
         }),
       }),
     }),
@@ -97,6 +105,8 @@ beforeEach(() => {
   h.rateLimitOk = true
   h.contentLength = 3
   h.openError = null
+  h.configProvider = 'meta'
+  h.configAccessToken = 'enc-token'
 })
 
 describe('GET /api/whatsapp/media/[mediaId]', () => {
@@ -169,6 +179,13 @@ describe('GET /api/whatsapp/media/[mediaId]', () => {
     const res = await call()
     expect(res.headers.get('content-length')).toBeNull()
     expect(await res.text()).toBe('abc')
+  })
+
+  it('rejects a QR (wa_akg) account instead of decrypting a NULL token', async () => {
+    h.configProvider = 'wa_akg'
+    h.configAccessToken = null
+    const res = await call()
+    expect(res.status).toBe(400)
   })
 
   it('returns a generic 500 without the upstream error text', async () => {

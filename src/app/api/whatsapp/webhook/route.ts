@@ -181,7 +181,7 @@ export async function GET(request: Request) {
     // Fetch all whatsapp configs to check verify tokens
     const { data: configs, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
-      .select('id, verify_token')
+      .select('id, verify_token, provider')
 
     if (configError || !configs) {
       console.error('Error fetching configs for verification:', configError)
@@ -197,6 +197,9 @@ export async function GET(request: Request) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let matchedConfig: any = null
     for (const config of configs) {
+      // QR (wa_akg) configs have no Meta verify token and must never
+      // answer Meta's subscribe handshake.
+      if ((config.provider ?? 'meta') !== 'meta') continue
       if (!config.verify_token) continue
       try {
         if (verifyTokenMatches(decrypt(config.verify_token), verifyToken)) {
@@ -318,6 +321,9 @@ async function resolveAccountForPhoneNumber(
     return null
   }
   const config = data[0]
+  // A QR (wa_akg) account that kept a stale phone_number_id must not
+  // receive Meta status updates (and has no access_token to decrypt).
+  if ((config.provider ?? 'meta') !== 'meta') return null
   if (!(await isSignedByAccountApp(supabaseAdmin(), config, signer))) return null
   return config.account_id
 }
@@ -407,6 +413,23 @@ async function processWebhook(
       }
 
       const config = configRows[0]
+      // QR (wa_akg) accounts ingest through /api/whatsapp/wa-akg/webhook;
+      // a stale phone_number_id must not pull Meta deliveries (or crash
+      // decrypting a NULL access_token) here.
+      if ((config.provider ?? 'meta') !== 'meta') {
+        console.warn(
+          '[webhook] Meta delivery for QR (wa_akg) config ignored:',
+          config.id
+        )
+        continue
+      }
+      if (!config.access_token) {
+        console.error(
+          '[webhook] Meta config without access_token; inbound dropped:',
+          config.id
+        )
+        continue
+      }
       if (!(await isSignedByAccountApp(supabaseAdmin(), config, signer))) continue
 
       if (!config.registered_at) {
@@ -431,7 +454,7 @@ async function processWebhook(
           config.user_id,
           decryptedAccessToken,
           // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
-          // read before migration 039 lands would have it undefined,
+          // read before migration 041 lands would have it undefined,
           // and losing attachments is the failure mode worth avoiding.
           config.mirror_inbound_media !== false
         )
@@ -617,7 +640,7 @@ async function processMessage(
   // WhatsApp config; the choice is arbitrary post-017 but stable.
   configOwnerUserId: string,
   accessToken: string,
-  // Per-account opt-out for the inbound-media mirror (migration 039).
+  // Per-account opt-out for the inbound-media mirror (migration 041).
   // See parseMessageContent for what it turns off.
   mirrorMedia: boolean
 ) {
@@ -739,7 +762,7 @@ async function processMessage(
 
   // Idempotent insert. Meta retries webhook deliveries (a slow ack, a
   // transient 5xx), and each retry replays the exact same message.id. The
-  // unique index on (conversation_id, message_id) added in migration 037
+  // unique index on (conversation_id, message_id) added in migration 039
   // makes a replay conflict; `ignoreDuplicates` turns that into an ON
   // CONFLICT DO NOTHING, and the `.select()` then returns the inserted row
   // ONLY on a genuine first insert — an empty result means this delivery
@@ -754,7 +777,7 @@ async function processMessage(
         content_type: contentType,
         content_text: contentText,
         media_url: mediaUrl,
-        // Meta's MIME type for the attachment (migration 039). Was
+        // Meta's MIME type for the attachment (migration 041). Was
         // discarded before, which forced the download path to guess an
         // extension from the fetched blob — impossible to do until the
         // bytes had already been fetched successfully.
@@ -803,7 +826,7 @@ async function processMessage(
     receivedAt
   )
 
-  // Update conversation. The unread bump is done DB-side (migration 037's
+  // Update conversation. The unread bump is done DB-side (migration 039's
   // bump_conversation_on_inbound) rather than as a read-modify-write of the
   // snapshot loaded above: two inbound messages for the same conversation
   // can process concurrently, and computing `snapshot + 1` in the app let
@@ -1007,7 +1030,7 @@ async function parseMessageContent(
    * Meta's account of a message it could not hand over, from the
    * `errors[0]` on a `type: 'unsupported'` delivery. All three are null
    * for every type we understand. Persisted to `messages.error_code` /
-   * `error_title` / `error_details` — the columns migration 042 added for
+   * `error_title` / `error_details` — the columns migration 044 added for
    * failed outbound statuses, which hold the same shape of data.
    */
   errorCode: number | null
@@ -1245,7 +1268,7 @@ interface ContactOutcome {
 
 /**
  * Look a contact up by BSUID. Exact match on the column backing
- * migration 040's unique index — no fuzzy matching, because a BSUID is
+ * migration 042's unique index — no fuzzy matching, because a BSUID is
  * an opaque identifier with exactly one correct spelling.
  */
 async function findContactByWaUserId(
@@ -1372,7 +1395,7 @@ async function findOrCreateContact(
   //
   // `phone` stays NOT NULL in the schema, so a BSUID-only sender is
   // stored with '' — which migration 022's partial unique index
-  // tolerates, and migration 040's BSUID index is what keeps them
+  // tolerates, and migration 042's BSUID index is what keeps them
   // unique instead.
   const { data: newContact, error: createError } = await supabaseAdmin()
     .from('contacts')
@@ -1464,7 +1487,7 @@ async function findOrCreateConversation(
   if (createError) {
     // Lost a race: a concurrent inbound delivery created the
     // conversation between our lookup and insert, and the unique index
-    // (migration 036) rejected the duplicate. Re-resolve the winning
+    // (migration 038) rejected the duplicate. Re-resolve the winning
     // row instead of dropping the message — mirrors findOrCreateContact.
     if (isUniqueViolation(createError)) {
       const { data: raced } = await supabaseAdmin()

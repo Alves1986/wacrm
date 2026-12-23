@@ -6,6 +6,8 @@ export type MessagingLimit =
 
 export interface PhoneHealth {
   state: 'connected' | 'disconnected' | 'unavailable'
+  /** 'wa_akg' = QR gateway session; quality/limit are Meta-only. */
+  provider?: 'meta' | 'wa_akg'
   displayPhoneNumber: string | null
   quality: QualityRating
   limit: MessagingLimit | null

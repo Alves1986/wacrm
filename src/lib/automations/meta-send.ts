@@ -1,10 +1,9 @@
-import { sendTextMessage, sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
+import { getWhatsAppProvider } from '@/lib/whatsapp/provider'
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
 } from '@/lib/flows/meta-send'
-import { decrypt } from '@/lib/whatsapp/encryption'
 import {
   persistBotMessage,
   resolveEngineRecipient,
@@ -126,7 +125,9 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     throw new Error(t('send.notConfigured'))
   }
 
-  const accessToken = decrypt(config.access_token)
+  // Provider from the server-side config row: text works on Meta
+  // and QR; template throws a typed unsupported error on QR.
+  const provider = getWhatsAppProvider(config)
 
   // Local template row. A missing row is fine: the send still goes
   // out, we just can't reconstruct the text the customer saw.
@@ -144,9 +145,7 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
 
   const attempt = async (phone: string): Promise<string> => {
     if (input.kind === 'template') {
-      const r = await sendTemplateMessage({
-        phoneNumberId: config.phone_number_id,
-        accessToken,
+      const r = await provider.sendTemplate({
         to: phone,
         accountId: input.accountId,
         templateName: input.templateName,
@@ -156,16 +155,19 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
       })
       return r.messageId
     }
-    const r = await sendTextMessage({
-      phoneNumberId: config.phone_number_id,
-      accessToken,
+    const r = await provider.sendText({
       to: phone,
       text: input.text,
     })
     return r.messageId
   }
 
-  const waMessageId = await sendWithPhoneVariants(db, recipient, attempt)
+  // Phone-variant retry is Meta-only; on QR a variant is a
+  // different JID/account, so a single attempt.
+  const waMessageId =
+    provider.name === 'meta'
+      ? await sendWithPhoneVariants(db, recipient, attempt)
+      : await attempt(recipient.sendTarget.target)
 
   const content_type = input.kind === 'template' ? 'template' : 'text'
   // Templates persist the substituted body, same as the manual and

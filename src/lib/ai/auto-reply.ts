@@ -253,10 +253,11 @@ async function showTypingIndicator(
   inboundMessageId: string,
 ): Promise<void> {
   try {
-    const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-      db,
-      accountId,
-    )
+    const creds = await loadAccountMetaCredentials(db, accountId)
+    // QR accounts have no typing indicator (Meta read-receipt
+    // field); the reply itself goes through the provider.
+    if (!creds) return
+    const { phoneNumberId, accessToken } = creds
     await sendTypingIndicator({
       phoneNumberId,
       accessToken,

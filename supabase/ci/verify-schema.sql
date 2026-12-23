@@ -210,6 +210,26 @@ BEGIN
   IF has_column_privilege('authenticated', 'public.whatsapp_config', 'app_secret_binding', 'UPDATE') THEN
     RAISE EXCEPTION 'authenticated can write whatsapp_config.app_secret_binding';
   END IF;
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'whatsapp_config'
+      AND column_name IN ('provider', 'gateway_url', 'gateway_session_id',
+                          'gateway_api_key', 'gateway_webhook_secret')
+  ) <> 5 THEN
+    RAISE EXCEPTION 'whatsapp_config gateway columns are missing — migrations 027/028 did not apply';
+  END IF;
+  IF has_column_privilege('authenticated', 'public.whatsapp_config', 'gateway_api_key', 'SELECT')
+     OR has_column_privilege('authenticated', 'public.whatsapp_config', 'gateway_webhook_secret', 'SELECT') THEN
+    RAISE EXCEPTION 'authenticated can read a gateway secret column — migration 074 did not hide it';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'whatsapp_config'
+      AND column_name IN ('phone_number_id', 'access_token')
+      AND is_nullable <> 'YES'
+  ) THEN
+    RAISE EXCEPTION 'whatsapp_config Meta credentials are still NOT NULL — QR configs cannot save (migration 027)';
+  END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'deals_enforce_pipeline_account') THEN
     RAISE EXCEPTION 'deals_enforce_pipeline_account trigger is missing — migration 068 did not apply';
   END IF;

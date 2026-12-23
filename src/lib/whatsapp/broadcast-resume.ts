@@ -22,7 +22,11 @@ import { supabaseAdmin } from '@/lib/flows/admin-client';
 import { BroadcastError, type BroadcastPlan } from '@/lib/whatsapp/broadcast-core';
 import { DELIVERY_LOCK_STALE_MS } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { chunk } from '@/lib/supabase/paged-query';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import {
+  BroadcastUnsupportedOnQrError,
+  getWhatsAppProvider,
+  type WhatsAppProvider,
+} from '@/lib/whatsapp/provider';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
 
@@ -154,6 +158,44 @@ export async function planBroadcastResume(
     throw new BroadcastError('not_found', 'Broadcast not found', 404);
   }
 
+  const { data: config, error: configError } = await supabaseAdmin()
+    .from('whatsapp_config')
+    .select('*')
+    .eq('account_id', accountId)
+    .single();
+  if (configError || !config) {
+    throw new BroadcastError(
+      'whatsapp_not_configured',
+      'WhatsApp not configured. Please set up your WhatsApp integration first.',
+      400
+    );
+  }
+
+  // A broadcast created on Meta cannot resume after the account
+  // switched to QR: same clear 400 as create, checked before the
+  // recipient scan so nothing is stamped or sent.
+  let provider: WhatsAppProvider;
+  try {
+    provider = getWhatsAppProvider(config);
+    if (provider.name === 'wa_akg') {
+      throw new BroadcastUnsupportedOnQrError();
+    }
+  } catch (err) {
+    if (err instanceof BroadcastUnsupportedOnQrError) {
+      throw new BroadcastError(
+        'broadcast_unsupported_on_qr_provider',
+        err.message,
+        400
+      );
+    }
+    throw new BroadcastError(
+      'whatsapp_not_configured',
+      err instanceof Error ? err.message : 'WhatsApp not configured.',
+      400
+    );
+  }
+
+
   const statuses = scopeStatuses(scope);
   const sendable: RecipientRow[] = [];
   const unsendable: string[] = [];
@@ -226,19 +268,6 @@ export async function planBroadcastResume(
     );
   }
 
-  const { data: config, error: configError } = await supabaseAdmin()
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-  if (configError || !config) {
-    throw new BroadcastError(
-      'whatsapp_not_configured',
-      'WhatsApp not configured. Please set up your WhatsApp integration first.',
-      400
-    );
-  }
-
   const resolvedTemplate = await resolveTemplateRow(
     db,
     accountId,
@@ -258,8 +287,7 @@ export async function planBroadcastResume(
     accountId,
     templateName: broadcast.template_name,
     templateLanguage: resolvedTemplate.language,
-    phoneNumberId: config.phone_number_id,
-    accessToken: decrypt(config.access_token),
+    provider,
     templateRow: resolvedTemplate.row,
     planned: slice.map((row) => ({
       recipientRowId: row.id,

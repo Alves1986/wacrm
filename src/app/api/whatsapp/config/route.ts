@@ -26,6 +26,13 @@ import {
   phoneNumberBelongsToWaba,
 } from '@/lib/whatsapp/waba-pairing'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
+import {
+  ensureGatewayWebhook,
+  generateWebhookSecret,
+  resolveWacrmWebhookUrl,
+  testGatewayConnection,
+  validateGatewayConfig,
+} from '@/lib/whatsapp/gateway'
 import { resolveVerifyTokenForSave } from '@/lib/whatsapp/verify-token'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
@@ -101,7 +108,9 @@ export async function GET() {
 
     const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
-      .select('phone_number_id, waba_id, access_token, verify_token, status')
+      .select(
+        'provider, phone_number_id, waba_id, access_token, verify_token, gateway_url, gateway_session_id, gateway_api_key, gateway_webhook_secret, status, connected_at',
+      )
       .eq('account_id', accountId)
       .maybeSingle()
 
@@ -125,6 +134,89 @@ export async function GET() {
     }
 
     const has_verify_token = Boolean(config.verify_token)
+    // Secret presence only — the values themselves never leave
+    // the server (migration 074).
+    const has_gateway_api_key = Boolean(config.gateway_api_key)
+    const has_gateway_webhook_secret = Boolean(config.gateway_webhook_secret)
+
+    // QR provider: health = the gateway session exists and is
+    // CONNECTED, probed live (the gateway does not reliably push
+    // connection.update, so this probe is also what refreshes the
+    // stored status the inbox banner reads).
+    if ((config.provider ?? 'meta') === 'wa_akg') {
+      const gateway = {
+        url: config.gateway_url ?? null,
+        session_id: config.gateway_session_id ?? null,
+        session_status: null as string | null,
+        has_api_key: has_gateway_api_key,
+        has_webhook_secret: has_gateway_webhook_secret,
+      }
+      if (!config.gateway_url || !config.gateway_session_id || !config.gateway_api_key) {
+        return NextResponse.json(
+          {
+            connected: false,
+            provider: 'wa_akg',
+            reason: 'incomplete_config',
+            has_verify_token,
+            has_gateway_api_key,
+            has_gateway_webhook_secret,
+            gateway,
+            message: t('whatsappConfig.qrIncomplete'),
+          },
+          { status: 200 },
+        )
+      }
+      let gatewayApiKey: string
+      try {
+        gatewayApiKey = decrypt(config.gateway_api_key)
+      } catch (err) {
+        console.error('[whatsapp/config GET] Gateway key decryption failed:', err)
+        return NextResponse.json(
+          {
+            connected: false,
+            provider: 'wa_akg',
+            reason: 'token_corrupted',
+            needs_reset: true,
+            has_verify_token,
+            has_gateway_api_key,
+            has_gateway_webhook_secret,
+            gateway,
+            message: t('whatsappConfig.qrKeyUndecryptable'),
+          },
+          { status: 200 },
+        )
+      }
+      const result = await testGatewayConnection({
+        gatewayUrl: config.gateway_url,
+        gatewaySessionId: config.gateway_session_id,
+        gatewayApiKey,
+      })
+      const nextStatus = result.connected ? 'connected' : 'disconnected'
+      if (config.status !== nextStatus) {
+        await supabaseAdmin()
+          .from('whatsapp_config')
+          .update({
+            status: nextStatus,
+            connected_at: result.connected
+              ? (config.connected_at ?? new Date().toISOString())
+              : null,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('account_id', accountId)
+      }
+      return NextResponse.json({
+        connected: result.connected,
+        provider: 'wa_akg',
+        has_verify_token,
+        has_gateway_api_key,
+        has_gateway_webhook_secret,
+        gateway: {
+          ...gateway,
+          session_status: result.ok ? result.session.status : null,
+        },
+        message: result.message,
+      })
+    }
 
     // Try to decrypt the stored token with the current ENCRYPTION_KEY.
     // If this fails, the key changed (or was never consistent across envs).
@@ -138,7 +230,10 @@ export async function GET() {
           connected: false,
           reason: 'token_corrupted',
           needs_reset: true,
+          provider: 'meta',
           has_verify_token,
+          has_gateway_api_key,
+          has_gateway_webhook_secret,
           message:
             t('whatsappConfig.tokenCorrupted'),
         },
@@ -165,7 +260,10 @@ export async function GET() {
           reason: 'meta_api_error',
           message: explained.summary,
           meta: metaErrorPayload(explained),
+          provider: 'meta',
           has_verify_token,
+          has_gateway_api_key,
+          has_gateway_webhook_secret,
         },
         { status: 200 }
       )
@@ -204,9 +302,12 @@ export async function GET() {
 
     return NextResponse.json({
       connected: true,
+      provider: 'meta',
       phone_info: phoneInfo,
       waba_subscription: wabaSubscription,
       has_verify_token,
+      has_gateway_api_key,
+      has_gateway_webhook_secret,
     })
   } catch (error) {
     console.error('Error in WhatsApp config GET:', error)
@@ -237,6 +338,19 @@ export async function POST(request: Request) {
 
     const body = await request.json()
     const { phone_number_id, waba_id, access_token, verify_token, pin } = body
+
+    // Provider selection (migration 027). Absent = 'meta', so older
+    // clients keep working unchanged.
+    const provider = body.provider ?? 'meta'
+    if (provider !== 'meta' && provider !== 'wa_akg') {
+      return NextResponse.json(
+        { error: t('whatsappConfig.unknownProvider', { provider: String(provider) }) },
+        { status: 400 },
+      )
+    }
+    if (provider === 'wa_akg') {
+      return saveGatewayConfig({ accountId, userId, body, request })
+    }
 
     if (!access_token || !phone_number_id) {
       return NextResponse.json(
@@ -470,6 +584,7 @@ export async function POST(request: Request) {
     // store the credentials and the error so the UI can guide the
     // user through a retry.
     const baseRow = {
+      provider: 'meta',
       phone_number_id,
       waba_id: waba_id || null,
       access_token: encryptedAccessToken,
@@ -584,4 +699,178 @@ export async function DELETE() {
     console.error('Error in WhatsApp config DELETE:', error)
     return NextResponse.json({ error: t('common.internalServerError') }, { status: 500 })
   }
+}
+
+/**
+ * Save a QR (wa_akg) provider config. No Meta credentials are
+ * required or touched: an existing row keeps its phone_number_id /
+ * access_token so switching back to Meta doesn't lose them, and a
+ * fresh QR-only row leaves them NULL (migration 027).
+ *
+ * Reads/writes go through the service role: the gateway secret
+ * columns are server-only since migration 074, so the caller
+ * session cannot SELECT or return them. The API key and webhook
+ * secret are encrypted with the same AES-256-GCM helper as the
+ * Meta access_token and never appear in the response — only
+ * has_* booleans. Omitting the key on update keeps the stored
+ * ciphertext (the plaintext is never sent to the client, so the
+ * form cannot resubmit it).
+ *
+ * Saving is not blocked by the gateway being unreachable (the
+ * config may be saved before the gateway/session exists); the
+ * probe result only drives `status` and the response message.
+ * After persisting, the inbound webhook is registered on the
+ * gateway automatically (idempotent); a registration failure is
+ * reported but does not undo the save — saving again retries.
+ */
+async function saveGatewayConfig(args: {
+  accountId: string
+  userId: string
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  body: any
+  request: Request
+}) {
+  const { accountId, userId, body, request } = args
+
+  const { data: existing } = await supabaseAdmin()
+    .from('whatsapp_config')
+    .select('id, gateway_api_key, gateway_webhook_secret')
+    .eq('account_id', accountId)
+    .maybeSingle()
+
+  const validation = validateGatewayConfig(body, {
+    hasSavedApiKey: Boolean(existing?.gateway_api_key),
+  })
+  if (!validation.ok) {
+    return NextResponse.json({ error: validation.error }, { status: 400 })
+  }
+  const { gatewayUrl, gatewaySessionId, gatewayApiKey } = validation.value
+
+  let encryptedGatewayApiKey: string
+  let plainGatewayApiKey: string
+  try {
+    if (gatewayApiKey) {
+      encryptedGatewayApiKey = encrypt(gatewayApiKey)
+      plainGatewayApiKey = gatewayApiKey
+    } else {
+      // Keep the stored key; decrypt only to probe the gateway.
+      encryptedGatewayApiKey = existing!.gateway_api_key
+      plainGatewayApiKey = decrypt(encryptedGatewayApiKey)
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown encryption error'
+    console.error('Gateway key encryption/decryption failed:', message)
+    return NextResponse.json({ error: t('whatsappConfig.qrEncryptFailed') }, { status: 500 })
+  }
+
+  // Webhook secret (migration 028): encrypted at rest, never
+  // returned. One-step setup: when the operator doesn't type one
+  // and none is saved, generate a strong secret here — after the
+  // config save it is registered on the gateway automatically
+  // (ensureGatewayWebhook below), so nobody mirrors it into the
+  // WA-AKG panel by hand. A saved secret that no longer decrypts
+  // is rotated the same way, and the registration updates the
+  // gateway to match.
+  const rawWebhookSecret =
+    typeof body.gateway_webhook_secret === 'string' && body.gateway_webhook_secret.trim()
+      ? body.gateway_webhook_secret.trim()
+      : null
+  let plainWebhookSecret: string
+  let encryptedWebhookSecret: string
+  try {
+    if (rawWebhookSecret) {
+      plainWebhookSecret = rawWebhookSecret
+    } else if (existing?.gateway_webhook_secret) {
+      try {
+        plainWebhookSecret = decrypt(existing.gateway_webhook_secret)
+      } catch {
+        plainWebhookSecret = generateWebhookSecret()
+      }
+    } else {
+      plainWebhookSecret = generateWebhookSecret()
+    }
+    encryptedWebhookSecret = encrypt(plainWebhookSecret)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown encryption error'
+    console.error('Webhook secret encryption failed:', message)
+    return NextResponse.json(
+      { error: t('whatsappConfig.qrSecretEncryptFailed') },
+      { status: 500 },
+    )
+  }
+
+  const probe = await testGatewayConnection({
+    gatewayUrl,
+    gatewaySessionId,
+    gatewayApiKey: plainGatewayApiKey,
+  })
+
+  const row = {
+    provider: 'wa_akg',
+    gateway_url: gatewayUrl,
+    gateway_session_id: gatewaySessionId,
+    gateway_api_key: encryptedGatewayApiKey,
+    gateway_webhook_secret: encryptedWebhookSecret,
+    status: probe.connected ? 'connected' : 'disconnected',
+    connected_at: probe.connected ? new Date().toISOString() : null,
+    updated_at: new Date().toISOString(),
+  }
+
+  if (existing) {
+    const { error: updateError } = await supabaseAdmin()
+      .from('whatsapp_config')
+      .update(row)
+      .eq('account_id', accountId)
+    if (updateError) {
+      console.error('Error updating whatsapp_config (gateway):', updateError)
+      return NextResponse.json({ error: t('whatsappConfig.updateFailed') }, { status: 500 })
+    }
+  } else {
+    const { error: insertError } = await supabaseAdmin()
+      .from('whatsapp_config')
+      .insert({ account_id: accountId, user_id: userId, ...row })
+    if (insertError) {
+      console.error('Error inserting whatsapp_config (gateway):', insertError)
+      return NextResponse.json({ error: t('whatsappConfig.saveFailed') }, { status: 500 })
+    }
+  }
+
+  // One-step setup: register/update the inbound webhook on the
+  // gateway so the operator never creates it by hand in the
+  // WA-AKG panel. Runs after the config is persisted; a failure
+  // here does not undo the save, but it is reported plainly —
+  // incoming messages only flow once this succeeds, and saving
+  // again retries (idempotent, never duplicates).
+  const registration = await ensureGatewayWebhook({
+    gatewayUrl,
+    gatewaySessionId,
+    gatewayApiKey: plainGatewayApiKey,
+    webhookUrl: resolveWacrmWebhookUrl(request),
+    webhookSecret: plainWebhookSecret,
+  })
+  if (!registration.registered) {
+    console.error(
+      '[whatsapp/config POST] Webhook registration failed:',
+      registration.message,
+    )
+  }
+
+  return NextResponse.json({
+    success: true,
+    saved: true,
+    provider: 'wa_akg',
+    connected: probe.connected,
+    webhook_registered: registration.registered,
+    webhook_message: registration.message,
+    has_gateway_api_key: true,
+    has_gateway_webhook_secret: true,
+    gateway: {
+      url: gatewayUrl,
+      session_id: gatewaySessionId,
+      session_status: probe.ok ? probe.session.status : null,
+      has_api_key: true,
+      has_webhook_secret: true,
+    },
+    message: probe.message,
+  })
 }

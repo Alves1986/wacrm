@@ -28,6 +28,16 @@ const TEMPLATE = {
 
 let templateRow: Record<string, unknown> = TEMPLATE
 
+const META_CONFIG = {
+  id: 'cfg-1',
+  account_id: 'acct-1',
+  provider: 'meta',
+  phone_number_id: 'PNID-1',
+  waba_id: 'WABA-1',
+  access_token: 'enc-token',
+}
+let configRow: Record<string, unknown> = META_CONFIG
+
 /** Local writes the route managed to land. */
 const templateUpdates: Record<string, unknown>[] = []
 let templateDeletes = 0
@@ -46,16 +56,7 @@ function makeSupabaseMock() {
         case 'message_templates':
           return { data: templateRow, error: null }
         case 'whatsapp_config':
-          return {
-            data: {
-              id: 'cfg-1',
-              account_id: 'acct-1',
-              phone_number_id: 'PNID-1',
-              waba_id: 'WABA-1',
-              access_token: 'enc-token',
-            },
-            error: null,
-          }
+          return { data: configRow, error: null }
         default:
           return { data: null, error: null }
       }
@@ -141,6 +142,7 @@ beforeEach(() => {
   templateDeletes = 0
   callerRole = 'admin'
   templateRow = TEMPLATE
+  configRow = META_CONFIG
   supabaseMock = makeSupabaseMock()
   meta.editMessageTemplate.mockClear()
   meta.deleteMessageTemplate.mockClear()
@@ -219,5 +221,34 @@ describe('PATCH category changes', () => {
     expect(meta.editMessageTemplate).toHaveBeenCalledWith(
       expect.objectContaining({ category: undefined }),
     )
+  })
+})
+
+describe('template lifecycle on a QR (wa_akg) account', () => {
+  const QR_CONFIG = {
+    id: 'cfg-1',
+    account_id: 'acct-1',
+    provider: 'wa_akg',
+    phone_number_id: null,
+    waba_id: null,
+    access_token: null,
+  }
+
+  it('refuses PATCH with a clear error and never calls Meta', async () => {
+    configRow = QR_CONFIG
+    const res = await patchTemplate()
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toMatch(/QR code/)
+    expect(meta.editMessageTemplate).not.toHaveBeenCalled()
+    expect(templateUpdates).toHaveLength(0)
+  })
+
+  it('DELETE drops only the local row and reports the skipped Meta delete', async () => {
+    configRow = QR_CONFIG
+    const res = await DELETE(new Request('http://localhost/t'), { params })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ success: true, meta_delete_skipped: true })
+    expect(meta.deleteMessageTemplate).not.toHaveBeenCalled()
+    expect(templateDeletes).toBe(1)
   })
 })

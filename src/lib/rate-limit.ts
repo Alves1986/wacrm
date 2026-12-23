@@ -208,6 +208,10 @@ export const RATE_LIMITS = {
    *  (they still land in the inbox for a human). */
   aiAutoReplyAccount: { limit: 30, windowMs: 60_000 },
   whatsappAdmin: { limit: 30, windowMs: 60_000 },
+  /** QR pairing poll (POST .../gateway/sessions/{id}/qr): the modal
+   * polls every ~3s for up to 3 minutes ≈ 20/min; 60/min leaves
+   * headroom for a retry without sharing the whatsappAdmin bucket. */
+  gatewayPairing: { limit: 60, windowMs: 60_000 },
   whatsappHealth: { limit: 30, windowMs: 60_000 },
   whatsappMedia: { limit: 240, windowMs: 60_000 },
   automationTrigger: { limit: 30, windowMs: 60_000 },

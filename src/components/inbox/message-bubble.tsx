@@ -57,7 +57,7 @@ interface MessageBubbleProps {
 
 /**
  * "[title] — [details]" for a failed message, or null when the row
- * predates migration 042 / Meta sent no reason. Shared by the status
+ * predates migration 044 / Meta sent no reason. Shared by the status
  * icon's tooltip and the line under the bubble.
  */
 /** InteractivePreview with the empty-state labels in the UI language. */
@@ -324,12 +324,12 @@ function MessageContent({
     case "interactive": {
       // Three cases share content_type='interactive':
       //  - OUTBOUND with payload (composer / automation / Flow send after
-      //    migration 035): render the buttons/list as they appear on the phone.
+      //    migration 037): render the buttons/list as they appear on the phone.
       //  - INBOUND tap (customer chose an option, sender_type='customer'):
       //    no payload; show the tapped option's title with a reply affordance
       //    so agents can tell it's a tap, not the customer typing.
       //  - OUTBOUND with NO payload (legacy bot/Flow sends from before
-      //    migration 035 backfilled the column): show the body text plainly —
+      //    migration 037 backfilled the column): show the body text plainly —
       //    it is our own message, NOT a customer tap.
       if (message.interactive_payload) {
         return <LocalizedInteractivePreview payload={message.interactive_payload} />;

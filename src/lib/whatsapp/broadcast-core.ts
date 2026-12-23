@@ -18,8 +18,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import {
+  BroadcastUnsupportedOnQrError,
+  getWhatsAppProvider,
+  type WhatsAppProvider,
+} from '@/lib/whatsapp/provider';
 import {
   parseInternationalPhone,
   phoneVariants,
@@ -66,9 +69,9 @@ export interface BroadcastPlan {
   accountId: string;
   templateName: string;
   templateLanguage: string;
-  phoneNumberId: string;
-  accessToken: string;
   templateRow: MessageTemplate | null;
+  /** Resolved sending provider (Meta only — QR is rejected up front). */
+  provider: WhatsAppProvider;
   planned: PlannedRecipient[];
   /** Phones rejected up front (invalid E.164) — counted as failed. */
   rejected: number;
@@ -126,7 +129,28 @@ export async function createBroadcast(
       400
     );
   }
-  const accessToken = decrypt(config.access_token);
+  // Broadcast is template-based and stays Meta-only: reject a QR
+  // account with a clear 400 BEFORE anything is persisted or sent.
+  let provider: WhatsAppProvider;
+  try {
+    provider = getWhatsAppProvider(config);
+    if (provider.name === 'wa_akg') {
+      throw new BroadcastUnsupportedOnQrError();
+    }
+  } catch (err) {
+    if (err instanceof BroadcastUnsupportedOnQrError) {
+      throw new BroadcastError(
+        'broadcast_unsupported_on_qr_provider',
+        err.message,
+        400
+      );
+    }
+    throw new BroadcastError(
+      'whatsapp_not_configured',
+      err instanceof Error ? err.message : 'WhatsApp not configured.',
+      400
+    );
+  }
 
   // Template row (once) for header/button components; guard a
   // malformed local row rather than N identical opaque failures.
@@ -200,7 +224,7 @@ export async function createBroadcast(
   // are reported to the caller in the POST response, not in these
   // persisted counts.
   // Insert the parent broadcast and its recipient rows in ONE transaction
-  // (migration 037's create_broadcast_with_recipients). Previously these
+  // (migration 039's create_broadcast_with_recipients). Previously these
   // were two separate inserts: if the recipient insert failed, the parent
   // was already persisted with status 'sending' and no recipients, leaving
   // an orphaned campaign that looked like it was sending but had no
@@ -216,7 +240,7 @@ export async function createBroadcast(
       p_template_language: resolvedTemplate.language,
       p_total_recipients: deduped.length,
       p_contact_ids: deduped.map((r) => r.contactId),
-      // Frozen per-recipient params (migration 038) — without them a
+      // Frozen per-recipient params (migration 040) — without them a
       // resume of this broadcast has no way to reconstruct {{1}}.
       p_template_params: deduped.map((r) => r.params),
     }
@@ -243,8 +267,7 @@ export async function createBroadcast(
     accountId,
     templateName,
     templateLanguage: resolvedTemplate.language,
-    phoneNumberId: config.phone_number_id,
-    accessToken,
+    provider,
     templateRow,
     planned,
     rejected,
@@ -276,9 +299,7 @@ export async function deliverBroadcast(
 
     for (const variant of variants) {
       try {
-        const result = await sendTemplateMessage({
-          phoneNumberId: plan.phoneNumberId,
-          accessToken: plan.accessToken,
+        const result = await plan.provider.sendTemplate({
           to: variant,
           accountId: plan.accountId,
           templateName: plan.templateName,

@@ -46,7 +46,9 @@ export function WhatsAppHealthChip() {
       ? t('disconnected')
       : health.state === 'unavailable'
         ? t('unavailable')
-        : [health.displayPhoneNumber, t(`quality.${health.quality}`), limit].filter(Boolean).join(' · ')
+        : health.provider === 'wa_akg'
+          ? t('qrConnected')
+          : [health.displayPhoneNumber, t(`quality.${health.quality}`), limit].filter(Boolean).join(' · ')
 
   const dot =
     health.state === 'connected' ? DOT_CLASS[health.quality] : health.state === 'disconnected' ? DOT_CLASS.RED : DOT_CLASS.UNKNOWN

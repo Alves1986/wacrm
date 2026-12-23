@@ -53,7 +53,9 @@ export async function GET() {
 
   const { data: config } = await supabaseAdmin()
     .from('whatsapp_config')
-    .select('*')
+    .select(
+      'provider, phone_number_id, waba_id, access_token, registered_at, subscribed_apps_at, last_registration_error',
+    )
     .eq('account_id', accountId)
     .maybeSingle()
 
@@ -62,6 +64,21 @@ export async function GET() {
       live: false,
       checks: { config_exists: false },
       message: t('whatsappConfig.noConfigShort'),
+    })
+  }
+
+  // QR (wa_akg) accounts have no Meta registration to verify and
+  // no access_token to decrypt — answer plainly instead of
+  // reporting a corrupted token.
+  if ((config.provider ?? 'meta') !== 'meta' || !config.access_token) {
+    return NextResponse.json({
+      live: false,
+      provider: config.provider ?? 'meta',
+      checks: {
+        config_exists: true,
+        meta_registration_applicable: false,
+      },
+      message: t('whatsappConfig.qrRegistrationNotApplicable'),
     })
   }
 

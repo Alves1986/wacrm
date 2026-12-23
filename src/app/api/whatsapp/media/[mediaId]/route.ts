@@ -54,6 +54,13 @@ export async function GET(
       )
     }
 
+    // This route is the Meta media proxy. QR (wa_akg) media already
+    // lives in the private chat-media bucket behind /api/media/...,
+    // and a QR config has no access_token to decrypt.
+    if ((config.provider ?? 'meta') !== 'meta' || !config.access_token) {
+      return NextResponse.json({ error: t('media.metaOnly') }, { status: 400 })
+    }
+
     const accessToken = decrypt(config.access_token)
 
     // Get the download URL from Meta

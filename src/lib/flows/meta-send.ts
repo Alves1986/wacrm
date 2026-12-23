@@ -1,14 +1,14 @@
-import {
-  sendInteractiveButtons,
-  sendInteractiveList,
-  sendMediaMessage,
-  sendTextMessage,
-  type InteractiveButton,
-  type InteractiveListSection,
-  type MediaKind,
-  type MetaSendResult,
+import type {
+  InteractiveButton,
+  InteractiveListSection,
+  MediaKind,
+  MetaSendResult,
 } from '@/lib/whatsapp/meta-api'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
+import {
+  getWhatsAppProvider,
+  type WhatsAppProvider,
+} from '@/lib/whatsapp/provider'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
   persistBotMessage,
@@ -24,23 +24,49 @@ const t = getT('LibErrors')
 // src/lib/whatsapp/engine-send.ts.
 
 /**
- * Resolve the account's Meta sending credentials: the phone number id
- * plus the DECRYPTED access token from `whatsapp_config`. The single
- * home for that decrypt step — callers outside this file (the AI
- * auto-reply's typing indicator) reuse it rather than growing a copy.
+ * Resolve the account's sending provider from its `whatsapp_config`
+ * row (loaded server-side; secrets are server-only since migration
+ * 074). Meta accounts get the Meta provider, QR (wa_akg) accounts
+ * the WA-AKG gateway provider — text/media work on both, while
+ * template/interactive sends throw a typed unsupported error on QR
+ * instead of breaking silently. The single home for this lookup:
+ * callers outside this file (the AI auto-reply) reuse it rather
+ * than growing a copy.
  */
-export async function loadAccountMetaCredentials(
+export async function loadAccountWhatsAppProvider(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
-): Promise<{ phoneNumberId: string; accessToken: string }> {
+): Promise<WhatsAppProvider> {
   const { data: config, error: configErr } = await db
     .from('whatsapp_config')
-    .select('phone_number_id, access_token')
+    .select('*')
     .eq('account_id', accountId)
     .single()
   if (configErr || !config) {
     throw new Error(t('send.notConfigured'))
   }
+  return getWhatsAppProvider(config)
+}
+
+/**
+ * Meta credentials for the one caller that still needs them raw:
+ * the AI auto-reply's typing indicator (a Meta read-receipt field
+ * with no QR equivalent). Returns null on QR accounts so the
+ * caller skips the indicator instead of decrypting a NULL token.
+ */
+export async function loadAccountMetaCredentials(
+  db: ReturnType<typeof supabaseAdmin>,
+  accountId: string,
+): Promise<{ phoneNumberId: string; accessToken: string } | null> {
+  const { data: config, error: configErr } = await db
+    .from('whatsapp_config')
+    .select('*')
+    .eq('account_id', accountId)
+    .single()
+  if (configErr || !config) {
+    throw new Error(t('send.notConfigured'))
+  }
+  if ((config.provider ?? 'meta') !== 'meta') return null
   return {
     phoneNumberId: config.phone_number_id,
     accessToken: decrypt(config.access_token),
@@ -57,7 +83,7 @@ interface EngineSendTargetArgs {
 async function engineSendBase(
   args: EngineSendTargetArgs,
   send: (
-    creds: { phoneNumberId: string; accessToken: string },
+    provider: WhatsAppProvider,
     phone: string,
   ) => Promise<MetaSendResult>,
   message: (waMessageId: string) => {
@@ -69,16 +95,17 @@ async function engineSendBase(
 
   const recipient = await resolveEngineRecipient(db, args)
 
-  const creds = await loadAccountMetaCredentials(db, args.accountId)
+  const provider = await loadAccountWhatsAppProvider(db, args.accountId)
 
-  const waMessageId = await sendWithPhoneVariants(
-    db,
-    recipient,
-    async (phone) => {
-      const r = await send(creds, phone)
-      return r.messageId
-    },
-  )
+  // Phone-variant retry is a Meta allowed-list workaround; on QR a
+  // variant is a different JID/account, so a single attempt only.
+  const waMessageId =
+    provider.name === 'meta'
+      ? await sendWithPhoneVariants(db, recipient, async (phone) => {
+          const r = await send(provider, phone)
+          return r.messageId
+        })
+      : (await send(provider, recipient.sendTarget.target)).messageId
 
   await persistBotMessage(db, {
     accountId: args.accountId,
@@ -119,10 +146,8 @@ export async function engineSendText(
 ): Promise<{ whatsapp_message_id: string }> {
   return engineSendBase(
     args,
-    ({ phoneNumberId, accessToken }, phone) =>
-      sendTextMessage({
-        phoneNumberId,
-        accessToken,
+    (provider, phone) =>
+      provider.sendText({
         to: phone,
         text: args.text,
       }),
@@ -165,10 +190,8 @@ export async function engineSendMedia(
 ): Promise<{ whatsapp_message_id: string }> {
   return engineSendBase(
     args,
-    ({ phoneNumberId, accessToken }, phone) =>
-      sendMediaMessage({
-        phoneNumberId,
-        accessToken,
+    (provider, phone) =>
+      provider.sendMedia({
         to: phone,
         accountId: args.accountId,
         kind: args.kind,
@@ -252,11 +275,9 @@ async function sendInteractiveViaMeta(
 ): Promise<{ whatsapp_message_id: string }> {
   return engineSendBase(
     input,
-    ({ phoneNumberId, accessToken }, phone) => {
+    (provider, phone) => {
       if (input.kind === 'buttons') {
-        return sendInteractiveButtons({
-          phoneNumberId,
-          accessToken,
+        return provider.sendInteractiveButtons({
           to: phone,
           bodyText: input.bodyText,
           buttons: input.buttons,
@@ -264,9 +285,7 @@ async function sendInteractiveViaMeta(
           footerText: input.footerText,
         })
       }
-      return sendInteractiveList({
-        phoneNumberId,
-        accessToken,
+      return provider.sendInteractiveList({
         to: phone,
         bodyText: input.bodyText,
         buttonLabel: input.buttonLabel,
