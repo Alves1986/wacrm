@@ -65,7 +65,7 @@ describe('wa_akg sendText', () => {
     expect((init.headers as Record<string, string>)['X-API-Key']).toBe(
       'secret-key'
     );
-    expect(JSON.parse(init.body as string)).toEqual({ message: 'oi' });
+    expect(JSON.parse(init.body as string)).toEqual({ message: { text: 'oi' } });
   });
 
   it('passes quotedMessageId for replies', async () => {
@@ -74,7 +74,7 @@ describe('wa_akg sendText', () => {
     await provider.sendText({ ...textArgs, contextMessageId: 'ORIGINAL-ID' });
     const init = (fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1];
     expect(JSON.parse(init.body as string)).toEqual({
-      message: 'oi',
+      message: { text: 'oi' },
       quotedMessageId: 'ORIGINAL-ID',
     });
   });

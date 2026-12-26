@@ -329,7 +329,11 @@ export function createWaAkgProvider(
     async sendText(args: ProviderSendTextArgs): Promise<MetaSendResult> {
       const payload = await gatewayPost(`${messagesPath(args.to)}/send`, {
         json: {
-          message: args.text,
+          // The gateway forwards `message` straight to Baileys'
+          // sendMessage, which expects a payload object — a bare
+          // string crashes it ("Cannot use 'in' operator to search
+          // for 'image' in <text>", HTTP 500 from the gateway).
+          message: { text: args.text },
           ...(args.contextMessageId
             ? { quotedMessageId: args.contextMessageId }
             : {}),
