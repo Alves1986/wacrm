@@ -2153,6 +2153,9 @@
       "useMode": "{mode} 모드 사용",
       "active": "사용 중",
       "accentColor": "강조 색상",
+      "language": "언어",
+      "useLanguage": "{language} 사용",
+      "languages": {"en": "English", "pt": "Português", "es": "Español", "ko": "한국어"},
       "useTheme": "{name} 테마 사용",
       "themeId": "테마 ID: {id}",
       "modes": {

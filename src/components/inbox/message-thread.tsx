@@ -28,7 +28,7 @@ import {
   PanelRightOpen,
   PanelRightClose,
 } from "lucide-react";
-import { format, isToday, isYesterday, differenceInHours } from "date-fns";
+import { format, isToday, isYesterday } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -60,6 +60,7 @@ import {
   matchMessageTemplate,
   templateNamesInMessages,
 } from "@/lib/whatsapp/template-message-view";
+import { getSessionWindow } from "@/lib/whatsapp/session-window";
 import { contactHandle } from "@/lib/whatsapp/wa-identity";
 import { resolveAssignmentResult } from "@/lib/inbox/assignment";
 import { fetchOlderMessagePage } from "@/lib/inbox/message-history";
@@ -128,6 +129,8 @@ interface MessageThreadProps {
    */
   contactPanelOpen?: boolean;
   onToggleContactPanel?: () => void;
+  /** Account WhatsApp provider ('meta' | 'wa_akg'); null while loading. */
+  provider?: string | null;
 }
 
 function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>, locale: string): string {
@@ -187,6 +190,7 @@ export function MessageThread({
   onRefresh,
   contactPanelOpen,
   onToggleContactPanel,
+  provider,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
   const locale = useLocale();
@@ -292,32 +296,27 @@ export function MessageThread({
     };
   }, [profilesVersion]);
 
-  // 24-hour session timer
+  // 24-hour session timer — a Meta Cloud API rule only. On a QR
+  // (wa_akg) account there is no window and no templates, so the
+  // composer must stay enabled (see lib/whatsapp/session-window).
   const sessionInfo = useMemo(() => {
-    if (!messages.length) return { expired: false, remaining: "" };
-
-    // Find last customer message
     const lastCustomerMsg = [...messages]
       .reverse()
       .find((m) => m.sender_type === "customer");
-
-    if (!lastCustomerMsg) return { expired: true, remaining: tTimer("noCustomerMessages") };
-
-    const hoursSince = differenceInHours(new Date(), new Date(lastCustomerMsg.created_at));
-    const expired = hoursSince >= 24;
-
-    if (expired) {
-      return { expired: true, remaining: tTimer("expired") };
+    const window_ = getSessionWindow(provider, lastCustomerMsg?.created_at);
+    if (!window_.applies) return { applies: false, expired: false, remaining: "" };
+    if (window_.noCustomerMessages) {
+      return { applies: true, expired: true, remaining: tTimer("noCustomerMessages") };
     }
-
-    const hoursLeft = 24 - hoursSince;
+    if (window_.expired || window_.hoursLeft === null) {
+      return { applies: true, expired: true, remaining: tTimer("expired") };
+    }
     const remaining =
-      hoursLeft >= 1
-        ? tTimer("xhRemaining", { hours: Math.floor(hoursLeft) })
-        : tTimer("xmRemaining", { minutes: Math.floor(hoursLeft * 60) });
-
-    return { expired, remaining };
-  }, [messages, tTimer]);
+      window_.hoursLeft >= 1
+        ? tTimer("xhRemaining", { hours: Math.floor(window_.hoursLeft) })
+        : tTimer("xmRemaining", { minutes: Math.floor(window_.hoursLeft * 60) });
+    return { applies: true, expired: false, remaining };
+  }, [messages, provider, tTimer]);
 
   // Store latest callback in a ref so fetchMessages doesn't need to
   // depend on `onMessagesLoaded` — otherwise parent re-renders cause
@@ -1037,16 +1036,18 @@ export function MessageThread({
           </div>
           {/* Session timer badge — hidden on the narrowest phones so
               the name + back arrow keep their room. */}
-          <Badge
-            variant="outline"
-            className={cn(
-              "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
-              sessionInfo.expired ? "text-red-400" : "text-primary"
-            )}
-          >
-            <Clock className="h-3 w-3" />
-            {sessionInfo.remaining}
-          </Badge>
+          {sessionInfo.applies && (
+            <Badge
+              variant="outline"
+              className={cn(
+                "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
+                sessionInfo.expired ? "text-red-400" : "text-primary"
+              )}
+            >
+              <Clock className="h-3 w-3" />
+              {sessionInfo.remaining}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1299,6 +1300,7 @@ export function MessageThread({
       <MessageComposer
         conversationId={conversation.id}
         sessionExpired={sessionInfo.expired}
+        metaOnlyActions={provider !== "wa_akg"}
         onSend={handleSend}
         onSendMedia={handleSendMedia}
         onSendInteractive={handleSendInteractive}

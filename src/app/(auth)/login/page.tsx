@@ -16,6 +16,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { MessageSquare, UsersRound } from "lucide-react";
+import { LanguageSelector } from "@/components/language-selector";
 
 // `useSearchParams` opts the component out of static prerendering
 // unless it sits under a Suspense boundary. We split the form into
@@ -175,6 +176,9 @@ function LoginPageInner() {
               {t('createAccount')}
             </Link>
           </p>
+          <div className="mt-6">
+            <LanguageSelector compact />
+          </div>
         </CardContent>
       </Card>
     </div>

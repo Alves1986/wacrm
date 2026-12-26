@@ -63,9 +63,12 @@ const SECURITY_HEADERS = [
   },
 ] as const;
 
+// Default Portuguese, matching src/i18n/locales.ts. This alias only
+// feeds the synchronous API-message translator (src/lib/i18n/translate.ts);
+// the UI locale is per-user via the NEXT_LOCALE cookie.
 const APP_LOCALE = ["en", "pt", "es", "ko"].includes(process.env.NEXT_PUBLIC_APP_LOCALE ?? "")
   ? (process.env.NEXT_PUBLIC_APP_LOCALE as string)
-  : "en";
+  : "pt";
 
 const nextConfig: NextConfig = {
   turbopack: {

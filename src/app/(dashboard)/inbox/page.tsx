@@ -64,6 +64,9 @@ function InboxPageInner() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  // 'meta' | 'wa_akg' — the thread needs it because the 24h window and
+  // templates are Meta-only rules (see lib/whatsapp/session-window).
+  const [whatsappProvider, setWhatsappProvider] = useState<string | null>(null);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -232,11 +235,12 @@ function InboxPageInner() {
 
       const { data } = await supabase
         .from("whatsapp_config")
-        .select("status")
+        .select("status, provider")
         .eq("account_id", accountId)
         .maybeSingle();
 
       setWhatsappConnected(data?.status === "connected");
+      setWhatsappProvider(data?.provider ?? null);
     };
 
     checkConnection();
@@ -684,6 +688,7 @@ function InboxPageInner() {
             onRefresh={handleManualRefresh}
             contactPanelOpen={contactPanelOpen}
             onToggleContactPanel={handleToggleContactPanel}
+            provider={whatsappProvider}
           />
         </div>
 
